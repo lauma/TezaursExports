@@ -66,32 +66,31 @@ class Lexeme:
 
 
     @staticmethod
-    def fetch_synset_lexemes(connection : DbConnection, synset_id : int) -> list[Lexeme]:
-        cursor = connection.cursor(row_factory=dict_row)
-        sql_synset_lexemes = f"""
-    SELECT syn.id,
-        l.id as lexeme_id, l.lemma as lemma, l.hidden, e.id as entry_id, e.human_key as entry_hk
-    FROM {DbConnectionInfo.schema}.synsets syn
-    RIGHT OUTER JOIN {DbConnectionInfo.schema}.senses s ON syn.id = s.synset_id
-    RIGHT OUTER JOIN {DbConnectionInfo.schema}.lexemes l ON s.entry_id = l.entry_id
-    JOIN {DbConnectionInfo.schema}.lexeme_roles lt on l.role_id = lt.id
-    JOIN {DbConnectionInfo.schema}.entries e ON s.entry_id = e.id
-    WHERE syn.id = {synset_id}
-          and (NOT s.hidden or s.reason_for_hiding='not-public')
-          and (NOT l.hidden or l.reason_for_hiding='not-public')
-          and (NOT e.hidden or e.reason_for_hiding='not-public') and
-          (lt.name = 'default' or lt.name = 'alternativeSpelling' or lt.name = 'abbreviation')
-    ORDER BY e.type_id, entry_hk
+    def _synseted_lexemes_sql() -> str:
+        # Reference targets must use exactly the same filters as the exported lexemes.
+        return f"""
+    FROM {DbConnectionInfo.schema}.lexemes AS l
+    JOIN {DbConnectionInfo.schema}.lexeme_roles lt ON l.role_id = lt.id
+    LEFT JOIN {DbConnectionInfo.schema}.paradigms p ON l.paradigm_id = p.id
+    JOIN {DbConnectionInfo.schema}.entries e ON l.entry_id = e.id
+    JOIN {DbConnectionInfo.schema}.senses s ON l.entry_id = s.entry_id
+    WHERE s.synset_id IS NOT NULL
+          AND (NOT l.hidden OR l.reason_for_hiding='not-public')
+          AND (NOT s.hidden OR s.reason_for_hiding='not-public')
+          AND (NOT e.hidden OR e.reason_for_hiding='not-public')
+          AND (lt.name = 'default' OR lt.name = 'alternativeSpelling' OR lt.name = 'abbreviation')
     """
-        cursor.execute(sql_synset_lexemes)
-        lexemes = cursor.fetchall()
-        result = []
-        for db_row in lexemes:
-            lexeme = Lexeme(db_row['lexeme_id'], db_row['lemma'], db_row['hidden'])
-            lexeme.parentEntryDbId = db_row['entry_id']
-            lexeme.parentEntryHK = db_row['entry_hk']
-            result.append(lexeme)
-        return result
+
+
+    @staticmethod
+    def fetch_lexeme_ids_by_sense(connection : DbConnection) -> dict[int, list[int]]:
+        with connection.cursor() as cursor:
+            cursor.execute(f"""
+    SELECT s.id, array_agg(l.id ORDER BY l.id)
+    {Lexeme._synseted_lexemes_sql()}
+    GROUP BY s.id
+    """)
+            return dict(cursor)
 
 
     @staticmethod
@@ -101,16 +100,7 @@ class Lexeme:
     SELECT l.id AS id, l.entry_id AS entry_id, l.lemma AS lemma,
         l.data, p.data AS paradigm_data, l.hidden,
         p.human_key AS paradigm, stem1, stem2, stem3, e.human_key AS entry_hk
-    FROM {DbConnectionInfo.schema}.lexemes AS l
-    JOIN {DbConnectionInfo.schema}.lexeme_roles lt ON l.role_id = lt.id
-    LEFT JOIN {DbConnectionInfo.schema}.paradigms p ON l.paradigm_id = p.id
-    JOIN {DbConnectionInfo.schema}.entries e ON l.entry_id = e.id
-    JOIN {DbConnectionInfo.schema}.senses s ON l.entry_id = s.entry_id
-    WHERE s.synset_id IS NOT NULL
-          AND (NOT l.hidden OR l.reason_for_hiding='not-public')
-          AND (NOT s.hidden OR s.reason_for_hiding='not-public')
-          AND (NOT e.hidden OR e.reason_for_hiding='not-public') 
-          AND (lt.name = 'default' OR lt.name = 'alternativeSpelling' OR lt.name = 'abbreviation')
+    {Lexeme._synseted_lexemes_sql()}
     GROUP BY l.id, l.data, p.data, p.human_key, e.human_key
     ORDER BY l.lemma ASC, p.human_key ASC, e.human_key, l.id
     """
