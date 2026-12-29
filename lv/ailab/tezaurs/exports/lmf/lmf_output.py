@@ -6,21 +6,24 @@ from lv.ailab.tezaurs.utils.dict.gloss_normalization import full_cleanup
 from lv.ailab.tezaurs.utils.dict.ili import IliMapping
 from lv.ailab.tezaurs.utils.xml.writer import XMLWriter
 
-# TODO future-work
-# Jāpārtaisa LMF drukāšana tā, lai tēzaura nozīmes, kas atbilst vairākām
-# leksēmām, tiktu dublētas katrai leksēmai ar savu atšķirīgu idu (varbūt
-# elementa Sense id atribūtā jālieto nevis šķirkļa HK, bet leksēma). Tas
-# tālāk rada nepieciešamību pārdomāt, kā pareizi veidot SenseRelation
-# target atribūtu, jo tas vairs neizriet vienkārši no nozīmes datubāzes
-# ida. Tāpat tas ietekmēs arī Synset elementā uzskaitītos members (jāzina,
-# cik un kādus dublikātus uzskaitīt).
 
 class LMFWriter(XMLWriter):
-    def __init__(self, file : TextIOWrapper, dict_version : str, wordnet_id : str):
+    def __init__(self, file : TextIOWrapper, dict_version : str, wordnet_id : str,
+                 lexeme_ids_by_sense : dict[int, list[int]]):
         super().__init__(file, "  ", "\n")
         self.debug_id : str = ""
         self.wordnet_id : str = wordnet_id
         self.dict_version : str = dict_version
+        self.lexeme_ids_by_sense = lexeme_ids_by_sense
+
+
+    def _sense_id(self, lexeme_id : int, sense_id : int) -> str:
+        return f'{self.wordnet_id}-{self.dict_version}-l{lexeme_id}-s{sense_id}'
+
+
+    def _sense_ids(self, sense_id : int) -> list[str]:
+        return [self._sense_id(lexeme_id, sense_id)
+                for lexeme_id in self.lexeme_ids_by_sense.get(sense_id, [])]
 
 
     def print_head(self, wordnet_vers : str) -> None:
@@ -59,25 +62,27 @@ class LMFWriter(XMLWriter):
             if paradigm_text:
                 self.do_simple_leaf_node('Tag', {}, paradigm_text)
         for syn_sense in synseted_senses:
-            xml_attrs = {'id': f'{gen_id}-{lexeme.parentEntryHK}-{syn_sense.dbId}',
-                                               'synset': f'{gen_id}-{syn_sense.synset.dbId}'}
-            if not syn_sense.semanticDerivatives:
+            xml_attrs = {'id': self._sense_id(lexeme.dbId, syn_sense.dbId),
+                         'synset': f'{gen_id}-{syn_sense.synset.dbId}'}
+            targets = dict.fromkeys(target for deriv in syn_sense.semanticDerivatives
+                                    for target in self._sense_ids(deriv.targetDbId))
+            if not targets:
                 self.do_simple_leaf_node('Sense', xml_attrs)
             else:
                 self.start_node_with_ws('Sense', xml_attrs)
-                for deriv in syn_sense.semanticDerivatives:
+                for target in targets:
                     self.do_simple_leaf_node('SenseRelation',
-                         {'relType' : 'derivation', 'target': f'{gen_id}-{deriv.targetEntryHk}-{deriv.targetDbId}'})
+                                             {'relType': 'derivation', 'target': target})
                 self.end_node_with_ws('Sense')
         self.end_node_with_ws('LexicalEntry')
 
 
-    def print_synset(self, synset : Synset, synset_lexemes : list[Lexeme], ili_map : IliMapping) -> None:
+    def print_synset(self, synset : Synset, ili_map : IliMapping) -> None:
+        members = [member for sense in synset.senses for member in self._sense_ids(sense.dbId)]
+        if not members:
+            return
         item_id = f'{self.wordnet_id}-{self.dict_version}-{synset.dbId}'
         self.debug_id = item_id
-        memberstr = ''
-        for lexeme in synset_lexemes:
-            memberstr = f'{memberstr} {self.wordnet_id}-{self.dict_version}-{lexeme.parentEntryHK}-{lexeme.dbId}'
         pnw_id = None
 
         if len(synset.externalEqRelations) > 1:
@@ -86,7 +91,7 @@ class LMFWriter(XMLWriter):
             pnw_id = synset.externalEqRelations[0].remoteId
         ili = ili_map.get_mapping(pnw_id)
 
-        self.start_node_with_ws('Synset', {'id': item_id, 'ili': ili, 'members': memberstr.strip()})
+        self.start_node_with_ws('Synset', {'id': item_id, 'ili': ili, 'members': ' '.join(members)})
         unique_gloss = {}
         for sense in synset.senses:
             if sense.gloss:
