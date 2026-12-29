@@ -31,7 +31,9 @@ dict_version = dict_version_data['tag']
 wordnet_vers = regex.sub(r'^.*?_(\d+)_(\d+)\s*$', r'\1.\2', dict_version)
 filename = f'{dict_version}_lmf.xml'
 with open(filename, 'w', encoding='utf8') as f:
-    lmf_printer = LMFWriter(f, dict_version, wordnet_id)
+    # Derivations can refer to lexemes later in the export.
+    lexeme_ids_by_sense = Lexeme.fetch_lexeme_ids_by_sense(connection)
+    lmf_printer = LMFWriter(f, dict_version, wordnet_id, lexeme_ids_by_sense)
     lmf_printer.print_head(wordnet_vers)
     try:
         for lexeme in Lexeme.fetch_all_synseted_lexemes(connection):
@@ -42,10 +44,7 @@ with open(filename, 'w', encoding='utf8') as f:
         raise
     try:
         for synset in Synset.fetch_all_synsets(connection, 'pwn-3.0'):
-            synset_lexemes = Lexeme.fetch_synset_lexemes(connection, synset.dbId)
-            # Drukās netukšos sinsetus, šobrīd tas nozīmē, ka vajag definīciju un leksēmu.
-            if synset.senses and synset_lexemes:
-                lmf_printer.print_synset(synset, synset_lexemes, ili)
+            lmf_printer.print_synset(synset, ili)
     except BaseException as err:
         print(f"Synset was: {lmf_printer.debug_id}")
         raise
